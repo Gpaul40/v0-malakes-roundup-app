@@ -13,6 +13,8 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  // Protect all routes except /login and Next.js internals
-  matcher: ['/((?!login|_next/static|_next/image|favicon\\.ico).*)'],
+  // Protect all routes except /login, the cron endpoints and Next.js internals.
+  // api/keep-alive must be excluded: the Vercel cron sends no session cookie, so
+  // without this it would be redirected to /login and never reach the database.
+  matcher: ['/((?!login|api/keep-alive|_next/static|_next/image|favicon\\.ico).*)'],
 }
