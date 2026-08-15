@@ -2,6 +2,7 @@
 
 import { getSession } from '@/lib/session'
 import { supabaseServer } from '@/lib/supabase-server'
+import { notifyGroup, appUrl } from '@/lib/notify'
 
 async function requireSession() {
   const session = await getSession()
@@ -22,7 +23,7 @@ export async function submitEventProposalAction(data: {
   // Cancel any existing voting proposals
   await supabaseServer.from('proposals').update({ status: 'cancelled' }).eq('status', 'voting')
 
-  await supabaseServer.from('proposals').insert({
+  const { error: proposalErr } = await supabaseServer.from('proposals').insert({
     id: data.proposalId,
     organiser_id: data.organiserId,
     organiser_name: data.organiserName,
@@ -31,7 +32,19 @@ export async function submitEventProposalAction(data: {
     status: 'voting',
   })
 
-  await supabaseServer.from('date_options').insert(data.dateRows)
+  const { error: datesErr } = await supabaseServer.from('date_options').insert(data.dateRows)
+
+  // Only text the group if the proposal actually landed — otherwise we would be
+  // announcing an event that does not exist.
+  if (proposalErr || datesErr) {
+    console.error('[submitEventProposal] insert failed:', proposalErr ?? datesErr)
+    return
+  }
+
+  await notifyGroup({
+    body: `${data.organiserName} proposed "${data.title}" at ${data.location}. Vote on dates: ${appUrl()}`,
+    exclude: [data.organiserName],
+  })
 }
 
 export async function toggleAvailabilityAction(data: {
@@ -71,7 +84,7 @@ export async function confirmEventAction(data: {
 }) {
   await requireSession()
 
-  await supabaseServer.from('events').insert({
+  const { error: insertErr } = await supabaseServer.from('events').insert({
     id: String(Date.now()),
     organiser_id: data.organiserId,
     organiser_name: data.organiserName,
@@ -86,6 +99,15 @@ export async function confirmEventAction(data: {
     .from('proposals')
     .update({ status: 'confirmed' })
     .eq('id', data.proposalId)
+
+  if (insertErr) {
+    console.error('[confirmEvent] insert failed:', insertErr)
+    return
+  }
+
+  await notifyGroup({
+    body: `LOCKED IN: "${data.title}" at ${data.location} on ${data.date}. Organiser: ${data.organiserName}. ${appUrl()}`,
+  })
 }
 
 export async function createConfirmedEventAction(data: {
@@ -102,7 +124,7 @@ export async function createConfirmedEventAction(data: {
   // No vote needed — this event supersedes anything still open for voting
   await supabaseServer.from('proposals').update({ status: 'cancelled' }).eq('status', 'voting')
 
-  await supabaseServer.from('events').insert({
+  const { error: insertErr } = await supabaseServer.from('events').insert({
     id: String(Date.now()),
     organiser_id: data.organiserId,
     organiser_name: data.organiserName,
@@ -111,6 +133,16 @@ export async function createConfirmedEventAction(data: {
     description: `Location: ${data.location} · ${data.time}`,
     attendees: data.attendees,
     rating: 0,
+  })
+
+  if (insertErr) {
+    console.error('[createConfirmedEvent] insert failed:', insertErr)
+    return
+  }
+
+  await notifyGroup({
+    body: `CONFIRMED: "${data.title}" at ${data.location}, ${data.date} ${data.time}. Organiser: ${data.organiserName}. ${appUrl()}`,
+    exclude: [data.organiserName],
   })
 }
 
@@ -264,6 +296,10 @@ export async function detonateOrganiserAction(data: {
   })
 
   if (overrideErr) return { error: overrideErr.message }
+
+  await notifyGroup({
+    body: `TRIBUNAL: ${data.currentOrganiser} detonated their turn. $200 fine issued. ${data.nextOrganiser} is up now. ${appUrl()}`,
+  })
 
   return { success: true }
 }
